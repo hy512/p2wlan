@@ -3,13 +3,29 @@ set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 app_root="$repo_root/apps/flutter_client"
+host_os="$(uname -s)"
+
+# Windows builds run under Git for Windows (MSYS), not WSL.  Paths that reach
+# this script from Windows arrive in Windows form, so normalize them before any
+# POSIX tool touches them.
+to_posix_path() {
+  case "$host_os" in
+    MINGW*|MSYS*|CYGWIN*) cygpath -u "$1" 2>/dev/null || printf '%s\n' "$1" ;;
+    *) printf '%s\n' "$1" ;;
+  esac
+}
+
 ndk_root="${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT:-}}"
 
 if [[ -z "$ndk_root" ]]; then
   sdk_root="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
   if [[ -z "$sdk_root" && -f "$app_root/android/local.properties" ]]; then
-    sdk_root="$(sed -n 's/^sdk\.dir=//p' "$app_root/android/local.properties" | head -n 1)"
+    # local.properties is a Java properties file: backslashes arrive doubled.
+    sdk_root="$(sed -n 's/^sdk\.dir=//p' "$app_root/android/local.properties" \
+      | head -n 1 \
+      | sed 's/\\\\/\\/g')"
   fi
+  sdk_root="$(to_posix_path "$sdk_root")"
   if [[ -n "$sdk_root" && -d "$sdk_root/ndk" ]]; then
     ndk_root="$(find "$sdk_root/ndk" -mindepth 1 -maxdepth 1 -type d | sort | tail -n 1)"
   fi
@@ -20,7 +36,7 @@ if [[ -z "$ndk_root" || ! -d "$ndk_root" ]]; then
   exit 1
 fi
 
-case "$(uname -s)" in
+case "$host_os" in
   Darwin)
     if [[ -d "$ndk_root/toolchains/llvm/prebuilt/darwin-arm64" ]]; then
       host_tag="darwin-arm64"
@@ -29,7 +45,10 @@ case "$(uname -s)" in
     fi
     ;;
   Linux) host_tag="linux-x86_64" ;;
-  *) echo "Unsupported build host: $(uname -s)" >&2; exit 1 ;;
+  # Git for Windows ships the same NDK host toolchain; the wrappers just carry
+  # a .cmd sibling that native rustc can execute.
+  MINGW*|MSYS*|CYGWIN*) host_tag="windows-x86_64" ;;
+  *) echo "Unsupported build host: $host_os" >&2; exit 1 ;;
 esac
 
 llvm_bin="$ndk_root/toolchains/llvm/prebuilt/$host_tag/bin"
@@ -56,18 +75,32 @@ build_native() {
     echo "Skipping Android Rust target $target (install it with: rustup target add $target)" >&2
     return 0
   fi
-  if [[ ! -x "$llvm_bin/$clang" ]]; then
+  local compiler="$llvm_bin/$clang"
+  local linker="$compiler"
+  case "$host_os" in
+    MINGW*|MSYS*|CYGWIN*)
+      # Native rustc cannot execute the extensionless POSIX wrapper (it fails
+      # with "not a valid Win32 application"), so the final link goes through
+      # the same NDK clang reached by its .cmd launcher. Batch launchers carry
+      # no POSIX execute bit, hence the plain existence test.
+      if [[ -f "$compiler.cmd" ]]; then
+        linker="$compiler.cmd"
+      fi
+      ;;
+  esac
+
+  if [[ ! -x "$compiler" ]]; then
     if [[ "$required" != "true" ]]; then
-      echo "Skipping Android ABI $abi (compiler missing: $llvm_bin/$clang)" >&2
+      echo "Skipping Android ABI $abi (compiler missing: $compiler)" >&2
       return 0
     fi
-    echo "Android compiler missing: $llvm_bin/$clang" >&2
+    echo "Android compiler missing: $compiler" >&2
     exit 1
   fi
 
   local linker_var="CARGO_TARGET_${cargo_target_key}_LINKER"
-  export "$linker_var=$llvm_bin/$clang"
-  export "CC_${target_key}=$llvm_bin/$clang"
+  export "$linker_var=$linker"
+  export "CC_${target_key}=$compiler"
   export "CXX_${target_key}=$llvm_bin/${clang/clang/clang++}"
   export "AR_${target_key}=$llvm_bin/llvm-ar"
   cargo build --manifest-path "$repo_root/Cargo.toml" \

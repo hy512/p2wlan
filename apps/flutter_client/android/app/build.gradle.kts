@@ -28,7 +28,11 @@ android {
         applicationId = "com.p2wlan.client"
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
-        minSdk = flutter.minSdkVersion
+        // Flutter's minSdkVersion migration rewrites a literal 16..23 floor back
+        // to flutter.minSdkVersion on every build, so the value is read from a
+        // property. Without it the Flutter SDK floor applies unchanged.
+        minSdk = (project.findProperty("p2wlan.minSdk") as String?)?.toInt()
+            ?: flutter.minSdkVersion
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
         versionName = flutter.versionName
@@ -226,6 +230,43 @@ if (sourceIdentityFile != null) {
     }
 }
 
+// Git for Windows is frequently installed outside %ProgramFiles% (for example
+// on another drive), so its own `cmd` directory on PATH is the reliable
+// locator. Probing files at configuration time keeps this free of process
+// execution.
+fun windowsGitBash(): String? {
+    val candidates = buildList {
+        listOf("ProgramFiles", "ProgramFiles(x86)").forEach { name ->
+            System.getenv(name)?.let { add("$it\\Git\\bin\\bash.exe") }
+        }
+        System.getenv("LOCALAPPDATA")?.let { add("$it\\Programs\\Git\\bin\\bash.exe") }
+        System.getenv("PATH")?.split(File.pathSeparator)?.forEach { entry ->
+            val dir = File(entry)
+            val gitRoot = when {
+                dir.name.equals("cmd", ignoreCase = true) &&
+                    dir.parentFile?.name.equals("Git", ignoreCase = true) -> dir.parentFile
+                dir.name.equals("Git", ignoreCase = true) -> dir
+                else -> null
+            }
+            if (gitRoot != null) {
+                add("${gitRoot.path}\\bin\\bash.exe")
+            }
+        }
+    }
+    return candidates.firstOrNull { File(it).isFile }
+}
+
+// Gradle runs the Android native build through a POSIX shell. On Windows the
+// plain `bash` name resolves to the WSL launcher, which fails outright when no
+// distribution is installed, so fall back to the Git for Windows shell there.
+// CI and macOS/Linux keep using `bash` from PATH; P2WLAN_BASH overrides both.
+val posixShell: String = System.getenv("P2WLAN_BASH")?.takeIf { it.isNotBlank() }
+    ?: if (System.getProperty("os.name").lowercase().contains("win")) {
+        windowsGitBash() ?: "bash"
+    } else {
+        "bash"
+    }
+
 val buildP2wlanNative by tasks.registering(Exec::class) {
     val directBuild = sourceIdentityFile == null
 
@@ -252,7 +293,7 @@ val buildP2wlanNative by tasks.registering(Exec::class) {
         outputs.doNotCacheIf("direct native builds use live Git identity") { true }
     }
     commandLine(
-        "bash",
+        posixShell,
         rootProject.file("../../../scripts/build_android_native.sh").absolutePath,
     )
     sourceIdentityKeys.forEach { key ->
