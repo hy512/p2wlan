@@ -794,8 +794,16 @@ class P2wlanVpnService : VpnService() {
             } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 // Best-match passive observation is unavailable before API 31.
                 manager.registerDefaultNetworkCallback(callback, mainHandler)
-            } else {
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                 manager.registerDefaultNetworkCallback(callback)
+            } else {
+                // API 23 has no default-network callback; the request form has
+                // existed since API 21 and still reports every Internet
+                // network through onAvailable.
+                val request = NetworkRequest.Builder()
+                    .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    .build()
+                manager.registerNetworkCallback(request, callback)
             }
             networkCallback = callback
         } catch (error: Throwable) {

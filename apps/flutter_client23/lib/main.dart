@@ -10,12 +10,16 @@ import 'app/desktop_tray_controller.dart';
 import 'app/desktop_window_operations.dart';
 import 'app/p2wlan_app.dart';
 import 'core/capabilities/platform_capabilities.dart';
+import 'core/network/bundled_trust_roots.dart';
 import 'core/platform/desktop_startup_registration.dart';
 import 'core/traffic/traffic_history_store.dart';
 
 Future<void> main() async {
   writeDesktopTrayLifecycleTrace('main.ensureInitialized.begin');
   WidgetsFlutterBinding.ensureInitialized();
+  // Android 6.0/7.0 do not ship ISRG Root X1, which every Let's Encrypt
+  // chain needs. Install the bundled roots before any HttpClient exists.
+  await installBundledTrustRoots();
   final capabilities = PlatformCapabilities.current();
   final roomLinks = capabilities.canReceiveRoomLinks
       ? AppLinks().uriLinkStream

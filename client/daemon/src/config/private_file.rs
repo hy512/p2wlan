@@ -92,6 +92,66 @@ fn inspect_target(
     )))
 }
 
+/// Name of the fallback lock file used when the directory itself cannot be
+/// locked. Kept next to the config so it shares the directory's owner checks.
+const FALLBACK_LOCK_NAME: &str = ".p2wlan-config.lock";
+
+/// Holds the lock that serialized one publication until the save finishes.
+struct PublicationLock {
+    /// `None` when the directory descriptor itself carries the `flock`.
+    /// `Some` when [FALLBACK_LOCK_NAME] carries it instead.
+    _fallback: Option<File>,
+}
+
+/// Locks `directory` for one config publication.
+///
+/// The directory `flock` is the primary lock: it is inode-stable and needs no
+/// extra entry. Android's SELinux policy for untrusted apps denies `lock` on
+/// app-data directories, so there the same guarantee is taken on a regular
+/// lock file inside that directory. `lock` on app-data files is granted (the
+/// platform's own app-private databases rely on POSIX file locking), and every
+/// writer of a given config goes through this function, so the fallback keeps
+/// mutual exclusion across processes.
+fn acquire_publication_lock(directory: &File) -> io::Result<PublicationLock> {
+    match directory.try_lock_exclusive() {
+        Ok(()) => return Ok(PublicationLock { _fallback: None }),
+        Err(error)
+            if cfg!(target_os = "android") && error.kind() == io::ErrorKind::PermissionDenied => {}
+        Err(error) => return Err(error),
+    }
+
+    let name = CString::new(FALLBACK_LOCK_NAME).expect("fallback lock name has no NUL");
+    loop {
+        let fd = unsafe {
+            libc::openat(
+                directory.as_raw_fd(),
+                name.as_ptr(),
+                libc::O_RDWR | libc::O_CREAT | libc::O_CLOEXEC | libc::O_NOFOLLOW,
+                0o600,
+            )
+        };
+        if fd < 0 {
+            let error = io::Error::last_os_error();
+            if error.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(error);
+        }
+        // openat returned a new descriptor, which this File owns exactly once.
+        let file = unsafe { File::from_raw_fd(fd) };
+        if !file.metadata()?.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "config publication lock is not a regular file",
+            ));
+        }
+        file.try_lock_exclusive()?;
+        return Ok(PublicationLock {
+            _fallback: Some(file),
+        });
+    }
+}
+
 struct PendingConfig<'a> {
     directory: &'a File,
     name: CString,
@@ -169,7 +229,7 @@ pub(super) fn save(
     let owner = ConfigOwner::from_directory(&directory_metadata);
     // Scope the short publication lock to this pinned directory descriptor.
     // Inspect and compare the current envelope before creating a temp file.
-    directory.try_lock_exclusive()?;
+    let _publication_lock = acquire_publication_lock(&directory)?;
     let expected = match inspect_target(&directory, &name, owner)? {
         Some((identity, file)) => {
             super::check_identity_protection_before_save(file, expected_protection)?;

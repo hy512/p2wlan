@@ -10,7 +10,7 @@ use std::sync::Arc;
 use rustls::pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer, ServerName};
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
-use tracing::debug;
+use tracing::{debug, warn};
 
 use crate::error::RelayError;
 
@@ -148,8 +148,8 @@ impl ParsedEndpoint {
 // TLS connector configuration
 // ============================================================
 
-/// Build a `TlsConnector` configured for TLS 1.3 only with system root CAs
-/// and optional additional CA certificate bundle.
+/// Build a `TlsConnector` configured for TLS 1.3 only with system root CAs,
+/// the bundled public roots and optional additional CA certificate bundle.
 pub fn build_tls_connector(ca_cert_path: Option<&PathBuf>) -> Result<TlsConnector, RelayError> {
     Ok(TlsConnector::from(Arc::new(build_client_tls(
         ca_cert_path,
@@ -178,6 +178,21 @@ pub(crate) fn build_client_tls(
         }
     }
     debug!("Loaded {loaded_count} system root certificates");
+
+    // System roots alone are not portable: Android has no OpenSSL-style CA
+    // bundle for `rustls-native-certs` to find (only `/system/etc/security/cacerts`),
+    // so the store arrived empty and every relay TLS 1.3 handshake was rejected
+    // after the TCP connect. Seed the Mozilla-derived roots as well; that set
+    // contains the Let's Encrypt ISRG anchors (X1/X2) used by the relay
+    // certificate chain. Native roots stay loaded for enterprise/private CAs.
+    let bundled_count = add_bundled_public_roots(&mut root_store);
+    if loaded_count == 0 {
+        warn!(
+            "No system root certificates available; relay TLS relies on {bundled_count} bundled public roots"
+        );
+    } else {
+        debug!("Added {bundled_count} bundled public roots");
+    }
 
     // Load additional CA certificates if specified
     if let Some(ca_path) = ca_cert_path {
@@ -212,6 +227,19 @@ pub(crate) fn build_client_tls(
             .with_root_certificates(root_store)
             .with_no_client_auth(),
     )
+}
+
+/// Extend `root_store` with the bundled public roots and return how many were
+/// added.
+///
+/// The bundle is the Mozilla-derived `webpki-roots` set, the same trust source
+/// the Control WebSocket uses, and it carries the Let's Encrypt ISRG Root X1/X2
+/// anchors. Relay TLS must not depend on the host exposing a Mozilla-compatible
+/// CA bundle: Android and minimal OpenWrt images provide neither.
+pub(crate) fn add_bundled_public_roots(root_store: &mut rustls::RootCertStore) -> usize {
+    let before = root_store.roots.len();
+    root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    root_store.roots.len() - before
 }
 
 /// Perform a TLS handshake on an already-connected TCP stream.
@@ -324,6 +352,24 @@ mod tests {
         assert!(
             !manifest.contains("tls12"),
             "relay crate must not enable rustls tls12; A2 requires TLS 1.3-only transport"
+        );
+    }
+
+    #[test]
+    fn bundled_roots_include_lets_encrypt_isrg_anchors() {
+        let mut root_store = rustls::RootCertStore::empty();
+        let added = add_bundled_public_roots(&mut root_store);
+        assert!(added > 0, "bundled public roots must not be empty");
+
+        let has_isrg_x1 = root_store.roots.iter().any(|anchor| {
+            let subject = anchor.subject.as_ref();
+            subject
+                .windows(b"ISRG Root X1".len())
+                .any(|window| window == b"ISRG Root X1")
+        });
+        assert!(
+            has_isrg_x1,
+            "bundled roots must include the Let's Encrypt ISRG Root X1 anchor used by the relay chain"
         );
     }
 
