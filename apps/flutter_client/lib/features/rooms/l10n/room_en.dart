@@ -285,6 +285,8 @@ const Map<String, String> roomStringsEn = {
   '房间授权有效': 'Room authorization valid',
   '房间操作失败，请刷新后确认状态':
       'Room operation failed. Refresh to confirm the current state.',
+  '房间操作失败（{0}），请刷新后确认状态':
+      'Room operation failed ({0}). Refresh to confirm the current state.',
   '房间操作失败，请检查本地服务和控制服务器':
       'Room operation failed. Check the local service and control server.',
   '房间数据包被拒绝': 'Room packet rejected',

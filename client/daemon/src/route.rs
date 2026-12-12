@@ -14,6 +14,8 @@ use std::sync::Mutex;
 ))]
 use tracing::info;
 #[cfg(target_os = "windows")]
+use tracing::debug;
+#[cfg(target_os = "windows")]
 use tracing::warn;
 
 #[cfg(target_os = "windows")]

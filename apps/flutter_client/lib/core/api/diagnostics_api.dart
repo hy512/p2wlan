@@ -507,6 +507,20 @@ class DiagnosticsApi {
   }
 }
 
+/// Readiness probe capped by the caller's remaining startup budget.
+///
+/// [DiagnosticsApi.fetchHealth] alone allows a 3.5s request, so a probe started
+/// just before a startup deadline used to run past it and made the readiness
+/// edge unpredictable. Returning `false` on an exhausted budget keeps the
+/// caller's own deadline authoritative; the readiness path re-probes without a
+/// cap once its budget is spent.
+extension DiagnosticsHealthBudget on DiagnosticsApi {
+  Future<bool> fetchHealthWithin(String diagnosticsUrl, Duration budget) {
+    if (budget <= Duration.zero) return Future<bool>.value(false);
+    return fetchHealth(diagnosticsUrl).timeout(budget, onTimeout: () => false);
+  }
+}
+
 Map<String, dynamic>? _tryJsonObject(String body) {
   try {
     final decoded = jsonDecode(body);

@@ -744,6 +744,26 @@ impl Daemon {
         }
 
         info!("[startup] ready");
+
+        // Peer ICMPv4 reachability is the only consumer of the inbound echo
+        // rule, so it must not gate readiness. Route installation used to run
+        // it inline, where a 8s firewall query could keep the daemon from ever
+        // reporting ready. Run it once, after readiness, bounded by the
+        // helper's own command timeout.
+        #[cfg(target_os = "windows")]
+        {
+            let route_manager = self.route_manager.clone();
+            let firewall_cidr = self.config.network.cidr.clone();
+            self.task_manager
+                .spawn("overlay-icmp-firewall", false, async move {
+                    let _ = tokio::task::spawn_blocking(move || {
+                        route_manager.ensure_icmp_echo_firewall(&firewall_cidr)
+                    })
+                    .await;
+                })
+                .await;
+        }
+
         self.run_control_event_loop(&mut relay_started, network_inbound_tx.clone())
             .await;
 

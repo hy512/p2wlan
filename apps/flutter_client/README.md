@@ -87,6 +87,34 @@ apps/flutter_client/scripts/package_macos.sh
 
 The artifact is written under `target/flutter/release/`.
 
+## Windows Bundle
+
+The Windows client compares the build identity stamped into the Flutter bundle
+(`P2WLAN_CLIENT_APP_VERSION`, `P2WLAN_CLIENT_GIT_COMMIT`,
+`P2WLAN_CLIENT_BUILD_ID`, `P2WLAN_CLIENT_DIRTY`, `P2WLAN_CLIENT_DIFF_HASH`,
+`P2WLAN_CLIENT_PROFILE`) with the identity the daemon reports for itself, and
+refuses to create the TUN device when they differ. A plain `flutter build
+windows` stamps nothing, so the client reports `unknown` for every field and
+startup fails with `CLIENT_DAEMON_BUILD_MISMATCH`. Package through the wrapper,
+which stamps the identity, builds the Rust binaries, applies the tray_manager
+Windows patch, and copies `p2wlan-daemon.exe`, `p2wlan.exe`,
+`enable-wol.ps1`, `wintun.dll`, and the MSVC runtime next to the runner:
+
+```powershell
+scripts\release\package_windows_client.ps1 -Configuration Debug
+```
+
+The bundle is written to `apps\flutter_client\build\windows\x64\runner\Debug`;
+start `p2wlan_flutter_client.exe` from that directory as Administrator. Pass
+`-FlutterPath` when Flutter is not on `PATH`, `-Configuration Release` for a
+release bundle, and `-DryRun` to print the resolved identity and steps without
+building. `scripts/release/build_flutter_client.sh windows --debug` is the
+equivalent entry point on POSIX shells and CI; it stamps the identity only.
+
+`wintun.dll` must stay next to `p2wlan-daemon.exe`. Without it the client's
+permission preflight reports `wintun_missing`, the daemon cannot create the
+adapter, and no room can connect.
+
 ## Diagnostics
 
 The default diagnostics URL is:

@@ -300,6 +300,27 @@ void main() {
         );
         expect(localized, isNot(roomEn.text('房间操作失败，请刷新后确认状态')));
       }
+
+      // A daemon start failure carries the only actionable detail there is: a
+      // stable code and the log path. It must survive the room layer instead of
+      // collapsing into the generic sentence.
+      const startupFailure =
+          '[STARTUP_TIMEOUT] p2wlan-daemon 未在启动时限内完成诊断端点就绪。 请查看日志：C:\\logs\\p2wlan-client.log';
+      final localizedStartup = roomEn.runtimeText(startupFailure);
+      expect(localizedStartup, contains('p2wlan-client.log'));
+      expect(localizedStartup, isNot(roomEn.text('房间操作失败，请刷新后确认状态')));
+      expect(cjk.hasMatch(localizedStartup), isFalse);
+
+      final localizedDegraded = roomEn.runtimeText(
+        '房间操作失败（HTTP 503, room_unavailable），请刷新后确认状态',
+      );
+      expect(localizedDegraded, contains('HTTP 503, room_unavailable'));
+      expect(cjk.hasMatch(localizedDegraded), isFalse);
+
+      // Unmapped Chinese text still must not reach a non-Chinese UI, but only
+      // after the mapped branches above had their chance to keep the detail.
+      const unknown = '某个未知的中文错误';
+      expect(roomEn.runtimeText(unknown), roomEn.text('房间操作失败，请刷新后确认状态'));
     });
   });
 }

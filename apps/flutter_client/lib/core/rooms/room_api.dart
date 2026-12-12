@@ -2,9 +2,15 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'room_operation_log.dart';
+
 class RoomException implements Exception {
-  const RoomException(this.message, {this.code});
+  const RoomException(this.message, {this.code, this.statusCode});
   final String? code;
+
+  /// HTTP status of the failed control-server call, when the failure was a
+  /// response rather than a transport error.
+  final int? statusCode;
   final String message;
   @override
   String toString() => message;
@@ -206,12 +212,16 @@ class RoomApi {
     required this.token,
     HttpClient? client,
     this.requestTimeout = const Duration(seconds: 12),
+    this.operationLog,
   }) : server = roomControlServer(server),
        _client = client ?? HttpClient() {
     _client.connectionTimeout = const Duration(seconds: 8);
   }
   final String server;
   final String token;
+
+  /// Optional append-only trace of control operations (diagnostics only).
+  final RoomOperationLog? operationLog;
   final HttpClient _client;
   final Duration requestTimeout;
   String userId = '';
@@ -226,6 +236,7 @@ class RoomApi {
     }
     HttpClientRequest? active;
     var expired = false;
+    final startedAt = DateTime.now();
     final timer = Timer(requestTimeout, () {
       expired = true;
       active?.abort(
@@ -233,22 +244,53 @@ class RoomApi {
       );
     });
     try {
-      return await _request(method, segments, payload, (request) {
+      final result = await _request(method, segments, payload, (request) {
         active = request;
         if (expired) {
           request.abort();
           throw TimeoutException('room request expired');
         }
       }).timeout(requestTimeout);
-    } on RoomException {
+      _logOperation(method, segments, startedAt);
+      return result;
+    } on RoomException catch (error) {
+      _logOperation(
+        method,
+        segments,
+        startedAt,
+        status: error.statusCode,
+        code: error.code,
+      );
       rethrow;
     } on TimeoutException {
+      _logOperation(method, segments, startedAt, code: 'timeout');
       throw const RoomException('房间服务请求超时，请刷新后确认操作结果', code: 'timeout');
     } catch (_) {
+      _logOperation(method, segments, startedAt, code: 'network');
       throw const RoomException('无法访问房间服务，请检查网络和服务器版本', code: 'network');
     } finally {
       timer.cancel();
     }
+  }
+
+  void _logOperation(
+    String method,
+    List<String> segments,
+    DateTime startedAt, {
+    int? status,
+    String? code,
+  }) {
+    final log = operationLog;
+    if (log == null) return;
+    log.append(
+      RoomOperationLog.describe(
+        method,
+        segments,
+        elapsed: DateTime.now().difference(startedAt),
+        status: status,
+        code: code,
+      ),
+    );
   }
 
   Future<Map<String, dynamic>> _request(
@@ -286,27 +328,41 @@ class RoomApi {
       if (response.statusCode >= 200 && response.statusCode < 300) rethrow;
     }
     if (response.statusCode == HttpStatus.unauthorized) {
-      throw const RoomException('登录状态已失效，请重新登录', code: 'auth_expired');
+      throw const RoomException(
+        '登录状态已失效，请重新登录',
+        code: 'auth_expired',
+        statusCode: HttpStatus.unauthorized,
+      );
     }
     if (response.statusCode < 200 || response.statusCode >= 300) {
-      throw RoomException(switch (json['error_code']) {
-        'room_device_blocked' => '此设备已被禁止连接该房间，请解除限制后重试',
-        'room_device_pending' => '此设备正在等待房主审批，请批准后在本机重新连接',
-        'room_device_paused' => '此设备已被远程断开，请在本机手动连接',
-        'room_exists' => '每个账号最多创建一个房间',
-        'room_join' => '无法加入：房间号、密码或邀请无效，房间已锁定，或账号已被封禁',
-        'room_access' => '无权操作该房间，或你已不再是成员',
-        'room_invalid' => '输入无效，请检查名称、密码、IP 或邀请设置',
-        'room_ip_conflict' => '该 IP 无法分配，请检查网段或选择未占用的地址',
-        'room_device_state_conflict' => '此设备状态已变化，申请可能已被处理，请查看最新状态',
-        'room_invite_limit' => '有效邀请已达上限，请先撤销不再使用的邀请',
-        'room_conflict' => '操作与当前房间状态冲突，请刷新后重试',
-        'room_exhausted' => '服务器没有可用子网或房间 IP，请联系管理员',
-        'room_rate_limit' => '加入尝试过于频繁，请一分钟后重试',
-        _ when response.statusCode == 404 || response.statusCode == 426 =>
-          '当前服务器不支持好友房间，请升级服务器',
-        _ => '房间操作失败，请刷新后确认状态',
-      }, code: json['error_code'] as String?);
+      final errorCode = json['error_code'] as String?;
+      throw RoomException(
+        switch (errorCode) {
+          'room_device_blocked' => '此设备已被禁止连接该房间，请解除限制后重试',
+          'room_device_pending' => '此设备正在等待房主审批，请批准后在本机重新连接',
+          'room_device_paused' => '此设备已被远程断开，请在本机手动连接',
+          'room_exists' => '每个账号最多创建一个房间',
+          'room_join' => '无法加入：房间号、密码或邀请无效，房间已锁定，或账号已被封禁',
+          'room_access' => '无权操作该房间，或你已不再是成员',
+          'room_invalid' => '输入无效，请检查名称、密码、IP 或邀请设置',
+          'room_ip_conflict' => '该 IP 无法分配，请检查网段或选择未占用的地址',
+          'room_device_state_conflict' => '此设备状态已变化，申请可能已被处理，请查看最新状态',
+          'room_invite_limit' => '有效邀请已达上限，请先撤销不再使用的邀请',
+          'room_conflict' => '操作与当前房间状态冲突，请刷新后重试',
+          'room_exhausted' => '服务器没有可用子网或房间 IP，请联系管理员',
+          'room_rate_limit' => '加入尝试过于频繁，请一分钟后重试',
+          _ when response.statusCode == 404 || response.statusCode == 426 =>
+            '当前服务器不支持好友房间，请升级服务器',
+          // Keep the transport status and the server reason: the bare generic
+          // sentence left neither the user nor a log reader able to tell an
+          // unreachable backend from a rejected operation.
+          _ =>
+            '房间操作失败（HTTP ${response.statusCode}'
+                '${errorCode == null ? '' : ', $errorCode'}），请刷新后确认状态',
+        },
+        code: errorCode,
+        statusCode: response.statusCode,
+      );
     }
     return json;
   }

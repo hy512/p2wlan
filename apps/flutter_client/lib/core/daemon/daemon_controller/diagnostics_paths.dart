@@ -285,10 +285,15 @@ extension DaemonControllerDiagnosticsPaths on DaemonController {
     // Windows already verified the child through Win32 at handoff. Only
     // other platforms need grace for their command-line process discovery.
     final processProbeGrace = DateTime.now().add(const Duration(seconds: 1));
-    while (DateTime.now().isBefore(deadline)) {
+    while (true) {
+      final remaining = deadline.difference(DateTime.now());
+      if (remaining <= Duration.zero) break;
       final childAlive = await _startupChildAlive(expectedPid);
       final result = classifyDaemonStartupProbe(
-        healthReady: await _diagnosticsApi.fetchHealth(diagnosticsUrl),
+        healthReady: await _diagnosticsApi.fetchHealthWithin(
+          diagnosticsUrl,
+          remaining,
+        ),
         requireChildIdentity: Platform.isWindows && expectedPid != null,
         childAlive:
             !Platform.isWindows &&
@@ -300,7 +305,13 @@ extension DaemonControllerDiagnosticsPaths on DaemonController {
         deadlineReached: false,
       );
       if (result.ready || result.failure != null) return result;
-      await Future<void>.delayed(DaemonController._readyPoll);
+      final pauseBudget = deadline.difference(DateTime.now());
+      if (pauseBudget <= Duration.zero) break;
+      await Future<void>.delayed(
+        pauseBudget < DaemonController._readyPoll
+            ? pauseBudget
+            : DaemonController._readyPoll,
+      );
     }
     final childAlive = await _startupChildAlive(expectedPid);
     final result = classifyDaemonStartupProbe(

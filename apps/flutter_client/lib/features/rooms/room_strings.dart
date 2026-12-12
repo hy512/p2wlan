@@ -98,6 +98,22 @@ class RoomStrings {
     }
     final enFallback = roomStringsEn[message];
     if (enFallback != null) return enFallback;
+    // Daemon and transport failures reach the room UI as Chinese runtime text
+    // that carries a stable `[CODE]` prefix and a log path. AppStrings owns the
+    // mapping for those (for example STARTUP_TIMEOUT plus the client log), so
+    // the actionable detail survives instead of collapsing into a sentence
+    // that tells neither the user nor support what actually failed.
+    final degraded = RegExp(
+      r'^房间操作失败（(?<detail>HTTP \d+(?:, [A-Za-z0-9_.-]+)?)），请刷新后确认状态$',
+    ).firstMatch(message);
+    if (degraded != null) {
+      return text('房间操作失败（{0}），请刷新后确认状态', [degraded.namedGroup('detail')]);
+    }
+    final runtime = AppStrings(appLanguage).statusMessage(message);
+    if (runtime != null && runtime != message) return runtime;
+    // Anything still carrying Chinese is an unmapped message from the daemon or
+    // the server. Keep it out of a non-Chinese UI, but only after the branches
+    // above had the chance to keep a diagnostic sentence with its log path.
     if (RegExp(r'[\u4e00-\u9fff]').hasMatch(message)) {
       return text('房间操作失败，请刷新后确认状态');
     }

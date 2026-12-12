@@ -1,9 +1,12 @@
+import 'dart:io';
+
 import '../api/diagnostics_api.dart';
 import '../daemon/daemon_controller.dart';
 import '../daemon/diagnostics_auth.dart';
 import '../models/diagnostics_models.dart';
 import 'parallel_rooms.dart';
 import 'room_api.dart';
+import 'room_operation_log.dart';
 
 class DesktopRoomRuntime implements RoomRuntime, RoomControlStatus {
   DesktopRoomRuntime(
@@ -120,6 +123,7 @@ class DesktopRoomRuntime implements RoomRuntime, RoomControlStatus {
       server: plan.settings.controlServer,
       token: plan.settings.authToken,
       requestTimeout: requestTimeout,
+      operationLog: RoomOperationLog(File(_daemon.roomOperationLogPath)),
     );
   }
 

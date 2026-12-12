@@ -29,16 +29,6 @@ impl RouteManager {
             });
         }
 
-        if existing.is_empty()
-            && windows_netsh_route_exists_on_interface(&destination_prefix, &interface)
-        {
-            info!(
-                "Route for {destination_prefix} already exists on {interface} according to netsh — treating as idempotent, not owned"
-            );
-            windows_ensure_icmp_echo_firewall_rule(&destination_prefix, &interface);
-            return Ok(());
-        }
-
         if !existing.is_empty() {
             if existing
                 .iter()
@@ -47,7 +37,6 @@ impl RouteManager {
                 info!(
                     "Route for {destination_prefix} already exists on {interface} — treating as idempotent, not owned"
                 );
-                windows_ensure_icmp_echo_firewall_rule(&destination_prefix, &interface);
                 return Ok(());
             }
             return Err(crate::DaemonError::Network(format!(
@@ -56,92 +45,52 @@ impl RouteManager {
             )));
         }
 
-        info!("Adding Windows route for {destination_prefix} via {interface}");
-        let route_script = format!(
-            "$ErrorActionPreference = 'Stop'; New-NetRoute -DestinationPrefix '{}' -InterfaceAlias '{}' -NextHop '0.0.0.0' -PolicyStore ActiveStore -ErrorAction Stop | Out-Null",
-            ps_quote(&destination_prefix),
-            ps_quote(&interface)
-        );
-        let output = match windows_powershell_output(
-            &route_script,
-            std::time::Duration::from_secs(8),
-        ) {
-            Ok(output) => output,
-            Err(err) => {
-                warn!(
-                    "New-NetRoute did not complete for {destination_prefix} via {interface}: {err}; trying netsh fallback"
-                );
-                windows_netsh_add_route(&destination_prefix, &interface, network, mask, self)?;
-                windows_ensure_icmp_echo_firewall_rule(&destination_prefix, &interface);
-                return Ok(());
-            }
-        };
-
-        if !output.status.success() {
-            if windows_route_already_exists(&output) {
-                let mut existing_after = windows_get_route_aliases(&destination_prefix)
-                    .unwrap_or_else(|err| {
-                        info!(
-                            "New-NetRoute reported an existing route for {destination_prefix}, but follow-up route query failed: {err}"
-                        );
-                        Vec::new()
-                    });
-                if windows_remove_stale_managed_routes(
-                    &destination_prefix,
-                    &interface,
-                    &existing_after,
-                ) {
-                    existing_after = windows_get_route_aliases(&destination_prefix)
-                        .unwrap_or_else(|err| {
-                            info!(
-                                "Windows stale route cleanup for {destination_prefix} ran, but follow-up route query failed: {err}"
-                            );
-                            Vec::new()
-                        });
-                }
-
-                if existing_after.is_empty()
-                    || existing_after
-                        .iter()
-                        .any(|alias| windows_interface_alias_eq(alias, &interface))
-                {
-                    info!(
-                        "Windows route for {destination_prefix} via {interface} already exists — treating New-NetRoute as idempotent"
-                    );
-                    windows_ensure_icmp_echo_firewall_rule(&destination_prefix, &interface);
-                    if let Ok(mut added) = self.routes_added.lock() {
-                        added.push((network, mask));
-                    }
-                    return Ok(());
-                }
-
-                return Err(crate::DaemonError::Network(format!(
-                    "routing conflict: route to {destination_prefix} already exists on another interface: {}",
-                    existing_after.join(", ")
-                )));
-            }
-
-            let primary_error = powershell_failure_detail(&output);
-            warn!(
-                "New-NetRoute failed for {destination_prefix} via {interface}: {primary_error}; trying netsh fallback"
+        if windows_netsh_route_exists_on_interface(&destination_prefix, &interface) {
+            info!(
+                "Route for {destination_prefix} already exists on {interface} according to netsh — treating as idempotent, not owned"
             );
-            if let Err(fallback_error) =
-                windows_netsh_add_route(&destination_prefix, &interface, network, mask, self)
-            {
-                return Err(crate::DaemonError::Network(format!(
-                    "New-NetRoute failed for {destination_prefix} via {interface}: {primary_error}; netsh fallback failed: {fallback_error}"
-                )));
-            }
-            windows_ensure_icmp_echo_firewall_rule(&destination_prefix, &interface);
             return Ok(());
         }
 
-        if let Ok(mut added) = self.routes_added.lock() {
-            added.push((network, mask));
+        // netsh is the primary installer: one ~100ms process instead of
+        // `New-NetRoute`, whose PowerShell plus CIM start-up cost 4-6s and used
+        // to sit on the daemon readiness path. New-NetRoute stays as the
+        // fallback for hosts where the netsh route verbs are unavailable.
+        info!("Adding Windows route for {destination_prefix} via {interface}");
+        match windows_netsh_add_route(&destination_prefix, &interface, network, mask, self) {
+            Ok(()) => Ok(()),
+            Err(netsh_error) => {
+                warn!(
+                    "netsh route add did not complete for {destination_prefix} via {interface}: {netsh_error}; trying New-NetRoute fallback"
+                );
+                windows_powershell_add_route(
+                    &destination_prefix,
+                    &interface,
+                    network,
+                    mask,
+                    self,
+                    &netsh_error.to_string(),
+                )
+            }
         }
-        windows_ensure_icmp_echo_firewall_rule(&destination_prefix, &interface);
+    }
 
-        Ok(())
+    /// Ensure the inbound ICMPv4 echo rule that lets room peers ping this
+    /// device.
+    ///
+    /// This is best effort and deliberately *not* part of route installation:
+    /// the rule only affects peer ICMP reachability, while a firewall or CIM
+    /// stall used to keep the daemon from ever reporting readiness.
+    pub fn ensure_icmp_echo_firewall(&self, cidr: &str) {
+        if std::env::var("P2WLAN_DISABLE_TUN").as_deref() == Ok("1") {
+            return;
+        }
+        let Some((network, mask)) = parse_cidr_to_ip_mask(cidr) else {
+            warn!("Skipping ICMPv4 firewall rule for invalid CIDR {cidr}");
+            return;
+        };
+        let destination_prefix = format!("{network}/{}", ip_mask_to_prefix(mask));
+        windows_ensure_icmp_echo_firewall_rule(&destination_prefix, &self.interface());
     }
 
     pub fn cleanup(&self) {
@@ -160,11 +109,7 @@ impl RouteManager {
             let destination_prefix = format!("{}/{}", network, ip_mask_to_prefix(mask));
             let interface = self.interface();
             info!("Cleaning up Windows route for {destination_prefix} via {interface}");
-            let _ = windows_powershell_output(&format!(
-                "$ErrorActionPreference = 'SilentlyContinue'; Get-NetRoute -DestinationPrefix '{}' -InterfaceAlias '{}' -NextHop '0.0.0.0' -ErrorAction SilentlyContinue 2>$null | Remove-NetRoute -Confirm:$false -ErrorAction SilentlyContinue; exit 0",
-                ps_quote(&destination_prefix),
-                ps_quote(&interface)
-            ), WINDOWS_ROUTE_QUERY_TIMEOUT);
+            let _ = windows_netsh_delete_route(&destination_prefix, &interface);
         }
     }
 
@@ -233,11 +178,7 @@ impl RouteManager {
         let destination_prefix = format!("{network}/{}", ip_mask_to_prefix(mask));
         let interface = self.interface();
         info!("Removing owned Windows route for {destination_prefix} via {interface}");
-        let _ = windows_powershell_output(&format!(
-            "$ErrorActionPreference = 'SilentlyContinue'; Get-NetRoute -DestinationPrefix '{}' -InterfaceAlias '{}' -NextHop '0.0.0.0' -ErrorAction SilentlyContinue 2>$null | Remove-NetRoute -Confirm:$false -ErrorAction SilentlyContinue; exit 0",
-            ps_quote(&destination_prefix),
-            ps_quote(&interface)
-        ), WINDOWS_ROUTE_QUERY_TIMEOUT);
+        let _ = windows_netsh_delete_route(&destination_prefix, &interface);
         if let Ok(mut added) = self.routes_added.lock() {
             added.retain(|(ip, m)| *ip != network || *m != mask);
         }

@@ -16,6 +16,7 @@ import 'diagnostics_auth.dart';
 import 'runtime_identity.dart';
 import 'windows_process.dart';
 import '../rooms/room_api.dart';
+import '../rooms/room_operation_log.dart';
 import '../rooms/room_profiles.dart';
 import '../rooms/route_inventory.dart';
 
@@ -177,7 +178,14 @@ class DaemonController {
   static const envDaemonBin = 'P2WLAN_DAEMON_BIN';
   static const _readyPoll = Duration(milliseconds: 400);
   static const _macosReadyTimeout = Duration(seconds: 60);
-  static const _directReadyTimeout = Duration(seconds: 20);
+  // Readiness covers the daemon's full local initialisation: Wintun adapter
+  // creation, IPv4/MTU configuration, ambient egress detection, route
+  // installation and the diagnostics listener. Field traces on Windows showed
+  // 23-31s for that chain (each Win32/TUN step is 0.5-8s), so the previous 20s
+  // budget failed every start on slower hosts and surfaced as a bare
+  // `STARTUP_TIMEOUT`. Keep the ceiling well above the measured worst case;
+  // a healthy daemon still reports ready as soon as its endpoint is up.
+  static const _directReadyTimeout = Duration(seconds: 45);
   // The daemon runtime gives its task graph ten seconds to drain after a
   // shutdown signal. The GUI must allow that full budget plus scheduler
   // margin before it considers the authenticated shutdown failed.
@@ -259,6 +267,11 @@ class DaemonController {
       '${_defaultLogDir().path}${Platform.pathSeparator}${WindowsStartupTrace.fileName}';
   String get daemonLogPath =>
       '${_defaultLogDir().path}${Platform.pathSeparator}p2wlan-daemon.log';
+
+  /// Append-only trace of control-server operations for this room, written next
+  /// to the daemon logs so a failed operation can be matched to its response.
+  String get roomOperationLogPath =>
+      '${_defaultLogDir().path}${Platform.pathSeparator}${RoomOperationLog.fileName}';
 
   Future<DaemonCommandResult> start(
     AppSettings settings, {
@@ -358,7 +371,7 @@ class DaemonController {
           stage: 2,
           code: DaemonStartupFailureCode.clientDaemonBuildMismatch,
           message:
-              '[CLIENT_DAEMON_BUILD_MISMATCH] Flutter client 与 daemon build identity 不一致（$mismatch），已阻止 TUN 启动。请使用同一次 clean build 重新打包。',
+              '[CLIENT_DAEMON_BUILD_MISMATCH] Flutter client 与 daemon build identity 不一致（$mismatch），已阻止 TUN 启动。直接运行 flutter build 不会写入构建身份，请改用 scripts/release/package_windows_client.ps1（或 build_flutter_client.sh）打包。',
         );
       }
     }

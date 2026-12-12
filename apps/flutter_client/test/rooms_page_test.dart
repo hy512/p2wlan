@@ -3131,6 +3131,18 @@ void main() {
         contains('Cannot assign this IP'),
       );
       expect(en.error(const RoomException('未知运行时错误')), isNot(contains('未知')));
+      // A daemon startup failure must keep its code and log path instead of
+      // degrading to the generic sentence: without them the room page cannot
+      // explain why connecting failed.
+      final startup = en.runtimeText(
+        r'[STARTUP_TIMEOUT] 守护进程启动超时 请查看日志：C:\logs\p2wlan-client.log',
+      );
+      expect(startup, contains(r'C:\logs\p2wlan-client.log'));
+      expect(startup, isNot(contains('守护进程')));
+      expect(
+        en.runtimeText('房间操作失败（HTTP 503, room_unavailable），请刷新后确认状态'),
+        contains('HTTP 503, room_unavailable'),
+      );
       expect(en.text('房间号 {0}', ['12345678']), 'Room code 12345678');
       expect(
         en.runtimeText('已达到并行房间上限 8'),
