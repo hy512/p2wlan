@@ -299,6 +299,9 @@ val buildP2wlanNative by tasks.registering(Exec::class) {
         posixShell,
         rootProject.file("../../../scripts/build_android_native.sh").absolutePath,
     )
+    // This app copy owns its own packaging directory; without this the build
+    // script would deploy the freshly built libraries into apps/flutter_client.
+    environment("P2WLAN_APP_ROOT", rootProject.projectDir.parentFile.absolutePath)
     sourceIdentityKeys.forEach { key ->
         if (sourceIdentityFile != null) {
             environment(key, sourceIdentityValues.getValue(key))

@@ -845,7 +845,6 @@ class _SettingsCategoryPickerState extends State<_SettingsCategoryPicker> {
         .toDouble();
     return MenuAnchor(
       childFocusNode: _focus,
-      reservedPadding: const EdgeInsets.all(AppTokens.space8),
       crossAxisUnconstrained: false,
       onOpen: () => setState(() => _open = true),
       onClose: () {

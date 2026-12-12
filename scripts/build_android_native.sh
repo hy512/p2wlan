@@ -2,7 +2,10 @@
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-app_root="$repo_root/apps/flutter_client"
+# The Flutter app that owns `android/app/src/main/jniLibs` defaults to the
+# production client; experimental app copies pass P2WLAN_APP_ROOT so the freshly
+# built libraries land in their own packaging directory instead of the main app.
+app_root="${P2WLAN_APP_ROOT:-$repo_root/apps/flutter_client}"
 host_os="$(uname -s)"
 
 # Windows builds run under Git for Windows (MSYS), not WSL.  Paths that reach

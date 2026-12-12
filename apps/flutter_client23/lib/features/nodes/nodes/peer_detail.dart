@@ -1223,13 +1223,11 @@ class DeviceDetailsDialog extends StatelessWidget {
                 horizontal: AppTokens.space16,
                 vertical: AppTokens.space24,
               ),
-        constraints: alignAtEdge
-            ? const BoxConstraints.tightFor(width: 456)
-            : null,
         backgroundColor: Colors.transparent,
         surfaceTintColor: Colors.transparent,
         child: ConstrainedBox(
           constraints: BoxConstraints(
+            minWidth: alignAtEdge ? 456 : 0,
             maxWidth: alignAtEdge ? 456 : dialogWidth,
             maxHeight: alignAtEdge ? size.height : maxDialogHeight,
           ),

@@ -28,10 +28,11 @@ class DesktopStartupRegistration implements StartupRegistration {
   DesktopStartupRegistration({
     StartupProcessRunner? processRunner,
     String? executablePath,
-    this._homeDirectoryPath,
+    String? homeDirectoryPath,
     Map<String, String>? environment,
     DesktopStartupPlatform? platformOverride,
   }) : _processRunner = processRunner ?? _runProcess,
+       _homeDirectoryPath = homeDirectoryPath,
        _executablePath = executablePath ?? Platform.resolvedExecutable,
        _environment = environment ?? Platform.environment,
        _platform = platformOverride ?? _currentPlatform();

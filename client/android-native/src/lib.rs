@@ -8,6 +8,9 @@
 pub mod lifecycle;
 
 #[cfg(target_os = "android")]
+mod bionic_ifaddrs;
+
+#[cfg(target_os = "android")]
 mod android_bridge {
     use super::lifecycle::{NetworkHintDecision, OwnerId, PhysicalNetworkHintAuthority};
 

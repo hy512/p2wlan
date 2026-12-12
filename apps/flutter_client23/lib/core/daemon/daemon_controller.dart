@@ -158,14 +158,15 @@ class DaemonCommandResult {
 
 class DaemonController {
   DaemonController({
-    required this._diagnosticsApi,
+    required DiagnosticsApi diagnosticsApi,
     this.androidVpnTransport = const MethodChannelAndroidVpnTransport(),
     HarmonyVpnTransport? harmonyVpnTransport,
     this.readMacosAdminPassword,
     this.saveMacosAdminPassword,
     this.clearMacosAdminPassword,
     this.roomInstanceId,
-  }) : harmonyVpnTransport =
+  }) : _diagnosticsApi = diagnosticsApi,
+       harmonyVpnTransport =
            harmonyVpnTransport ?? MethodChannelHarmonyVpnTransport() {
     if (roomInstanceId != null &&
         !RegExp(r'^[a-f0-9]{64}$').hasMatch(roomInstanceId!)) {

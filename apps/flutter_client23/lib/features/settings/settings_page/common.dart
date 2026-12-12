@@ -483,7 +483,6 @@ class _SettingsField extends StatelessWidget {
         constraints: desktop
             ? const BoxConstraints(minHeight: AppTokens.desktopControlHeight)
             : null,
-        visualDensity: desktop ? VisualDensity.standard : null,
         hintText: hintText,
         helper: helper == null || (desktop && asPreference)
             ? null

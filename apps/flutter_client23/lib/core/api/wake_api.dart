@@ -89,8 +89,13 @@ class WakeApiException implements Exception {
 /// Authenticated Control API for wake orchestration. Each open surface owns a
 /// client so closing it or switching account cancels pending requests.
 class WakeApi {
-  WakeApi({required this._server, required this._token, HttpClient? client})
-    : _client = client ?? HttpClient() {
+  WakeApi({
+    required String server,
+    required String token,
+    HttpClient? client,
+  }) : _server = server,
+       _token = token,
+       _client = client ?? HttpClient() {
     _client.connectionTimeout = _timeout;
   }
 

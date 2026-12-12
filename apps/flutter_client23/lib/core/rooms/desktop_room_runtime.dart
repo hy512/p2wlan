@@ -10,10 +10,11 @@ class DesktopRoomRuntime implements RoomRuntime, RoomControlStatus {
     this.plan, {
     DiagnosticsApi? diagnosticsApi,
     DaemonController? daemonController,
-    this._hasCredentials,
-    this._checkRoutes,
+    Future<bool> Function()? hasCredentials,
+    Future<String?> Function(String)? checkRoutes,
     this.controlApiFactory,
-  }) {
+  }) : _hasCredentials = hasCredentials,
+       _checkRoutes = checkRoutes {
     _api =
         diagnosticsApi ??
         DiagnosticsApi(

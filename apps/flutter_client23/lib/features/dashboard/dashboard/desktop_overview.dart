@@ -683,7 +683,7 @@ class _ConnectedPulseState extends State<_ConnectedPulse>
     super.didChangeDependencies();
     final animate =
         !MediaQuery.disableAnimationsOf(context) &&
-        TickerMode.valuesOf(context).enabled;
+        TickerMode.of(context);
     if (!animate) {
       _halo.reset();
     } else if (!_shown) {

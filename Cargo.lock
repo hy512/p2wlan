@@ -2560,6 +2560,7 @@ version = "1.0.4"
 dependencies = [
  "hex",
  "jni 0.21.1",
+ "libc",
  "p2pnet-netbind",
  "p2pnet-tun",
  "p2wlan-daemon",
